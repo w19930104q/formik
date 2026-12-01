@@ -427,17 +427,23 @@ export function useFormik<Values extends FormikValues = FormikValues>({
       !isEqual(initialValues.current, props.initialValues)
     ) {
       if (enableReinitialize) {
+        const prevInitialValues = initialValues.current;
         initialValues.current = props.initialValues;
-        resetForm();
+        const mergedValues = smartReinitializeValues(
+          state.values,
+          props.initialValues,
+          prevInitialValues,
+          state.touched
+        );
+        dispatch({ type: 'SET_VALUES', payload: mergedValues });
         if (validateOnMount) {
-          validateFormWithHighPriority(initialValues.current);
+          validateFormWithHighPriority(mergedValues);
         }
       }
     }
   }, [
     enableReinitialize,
     props.initialValues,
-    resetForm,
     validateOnMount,
     validateFormWithHighPriority,
   ]);
@@ -1117,6 +1123,198 @@ export function prepareDataForValidation<T extends FormikValues>(
     }
   }
   return data;
+}
+
+/**
+ * Smart merge of values during reinitialize. Preserves user-touched fields,
+ * keeps user-added items, and does not restore user-deleted entries.
+ *
+ * Rules:
+ * - Touched leaf → keep current value (user edited it)
+ * - Untouched leaf → adopt new initial value
+ * - Key in current but not in new, and was in old initialValues →
+ *   user deleted it; drop
+ * - Key in current but not in new, and NOT in old initialValues →
+ *   user added it; keep
+ * - Key in new but not in current → genuinely new server data; adopt
+ */
+function smartReinitializeValues<Values>(
+  currentValues: Values,
+  newInitialValues: Values,
+  oldInitialValues: Values,
+  touched: FormikTouched<Values>
+): Values {
+  if (Array.isArray(newInitialValues) && Array.isArray(currentValues)) {
+    return smartReinitializeArray(
+      currentValues,
+      newInitialValues,
+      oldInitialValues,
+      touched
+    ) as unknown as Values;
+  }
+
+  if (!isPlainObject(newInitialValues) || !isPlainObject(currentValues)) {
+    return newInitialValues;
+  }
+
+  const result: any = {};
+  const allKeys = new Set([
+    ...Object.keys(newInitialValues as {}),
+    ...Object.keys(currentValues as {}),
+  ]);
+
+  allKeys.forEach(key => {
+    const newVal = (newInitialValues as any)[key];
+    const curVal = (currentValues as any)[key];
+    const oldVal = (oldInitialValues as any) ? (oldInitialValues as any)[key] : undefined;
+    const keyTouched = (touched as any) ? (touched as any)[key] : undefined;
+
+    // Key only in currentValues
+    if (newVal === undefined && curVal !== undefined) {
+      if (oldInitialValues && key in (oldInitialValues as any)) {
+        return; // user deleted this entry; skip
+      }
+      result[key] = curVal; // user added this entry; keep
+      return;
+    }
+
+    // Key only in newInitialValues: genuinely new server data
+    if (curVal === undefined && newVal !== undefined) {
+      // If this key was in old initialValues, the user deleted it — don't restore
+      if (oldInitialValues && key in (oldInitialValues as any)) {
+        return;
+      }
+      result[key] = newVal;
+      return;
+    }
+
+    // Both exist
+    if (keyTouched === true) {
+      result[key] = curVal;
+    } else if (isPlainObject(keyTouched) || Array.isArray(keyTouched)) {
+      result[key] = smartReinitializeValues(
+        curVal,
+        newVal,
+        oldVal !== undefined ? oldVal : {},
+        keyTouched
+      );
+    } else if (isPlainObject(newVal) && isPlainObject(curVal)) {
+      result[key] = smartReinitializeValues(
+        curVal,
+        newVal,
+        oldVal !== undefined ? oldVal : {},
+        keyTouched || {}
+      );
+    } else if (Array.isArray(newVal) && Array.isArray(curVal)) {
+      result[key] = smartReinitializeArray(
+        curVal,
+        newVal,
+        oldVal !== undefined ? oldVal : [],
+        keyTouched || []
+      );
+    } else {
+      result[key] = newVal;
+    }
+  });
+
+  return result as Values;
+}
+
+function smartReinitializeArray(
+  currentValues: any[],
+  newInitialValues: any[],
+  oldInitialValues: any[],
+  touched: any
+): any[] {
+  // Build identity maps using stable id/key fields when available.
+  // Falls back to index-based matching for items without identities.
+  const getIdentity = (item: any): any => {
+    if (isPlainObject(item)) {
+      if ('id' in item && item.id != null) return item.id;
+      if ('key' in item && item.key != null) return item.key;
+    }
+    return null; // no stable identity → use index fallback
+  };
+
+  const curByIdentity = new Map<any, { item: any; index: number }>();
+  currentValues.forEach((item, i) => {
+    const id = getIdentity(item);
+    if (id !== null) {
+      curByIdentity.set(id, { item, index: i });
+    }
+  });
+
+  const oldIdentities = new Set<any>();
+  oldInitialValues.forEach(item => {
+    const id = getIdentity(item);
+    if (id !== null) oldIdentities.add(id);
+  });
+
+  const usedCurIndices = new Set<number>();
+  const result: any[] = [];
+
+  newInitialValues.forEach((newItem, newIdx) => {
+    const id = getIdentity(newItem);
+    let curItem: any;
+    let curIdx: number | undefined;
+
+    if (id !== null && curByIdentity.has(id)) {
+      // Matched by stable identity
+      const entry = curByIdentity.get(id)!;
+      curItem = entry.item;
+      curIdx = entry.index;
+    } else if (newIdx < currentValues.length) {
+      // Index-based fallback
+      curItem = currentValues[newIdx];
+      curIdx = newIdx;
+    }
+
+    if (curIdx !== undefined && !usedCurIndices.has(curIdx)) {
+      usedCurIndices.add(curIdx);
+      const itemTouched = Array.isArray(touched) ? touched[curIdx] : undefined;
+
+      if (isPlainObject(newItem) && isPlainObject(curItem) && curItem != null) {
+        result.push(
+          smartReinitializeValues(
+            curItem,
+            newItem,
+            oldInitialValues[newIdx] !== undefined
+              ? oldInitialValues[newIdx]
+              : {},
+            itemTouched || {}
+          )
+        );
+      } else if (itemTouched === true) {
+        result.push(curItem != null ? curItem : newItem);
+      } else {
+        result.push(newItem);
+      }
+    } else {
+      // New item with no matching current item.
+      // Skip if it was in oldInitialValues (user deleted it).
+      if (id !== null && oldIdentities.has(id)) {
+        return; // user deleted, don't restore
+      }
+      // For non-identity items, use index-based check against oldInitialValues
+      if (
+        id === null &&
+        newIdx < oldInitialValues.length &&
+        isEqual(newItem, oldInitialValues[newIdx])
+      ) {
+        return; // same item at same index in old → user deleted
+      }
+      result.push(newItem);
+    }
+  });
+
+  // Append any current-only items (user-added) that weren't matched
+  currentValues.forEach((curItem, i) => {
+    if (!usedCurIndices.has(i)) {
+      result.push(curItem);
+    }
+  });
+
+  return result;
 }
 
 /**
