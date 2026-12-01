@@ -153,6 +153,7 @@ export function useFormik<Values extends FormikValues = FormikValues>({
   const initialStatus = React.useRef(props.initialStatus);
   const isMounted = React.useRef<boolean>(false);
   const fieldRegistry = React.useRef<FieldRegistry>({});
+  const validationEpochRef = React.useRef<number>(0);
   if (__DEV__) {
     // eslint-disable-next-line react-hooks/rules-of-hooks
     React.useEffect(() => {
@@ -333,11 +334,12 @@ export function useFormik<Values extends FormikValues = FormikValues>({
   // Run all validations methods and update state accordingly
   const validateFormWithHighPriority = useEventCallback(
     (values: Values = state.values) => {
+      const epoch = ++validationEpochRef.current;
       dispatch({ type: 'SET_ISVALIDATING', payload: true });
       return runAllValidations(values).then(combinedErrors => {
-        if (!!isMounted.current) {
-          dispatch({ type: 'SET_ISVALIDATING', payload: false });
+        if (!!isMounted.current && epoch === validationEpochRef.current) {
           dispatch({ type: 'SET_ERRORS', payload: combinedErrors });
+          dispatch({ type: 'SET_ISVALIDATING', payload: false });
         }
         return combinedErrors;
       });
@@ -496,16 +498,18 @@ export function useFormik<Values extends FormikValues = FormikValues>({
       const value = getIn(state.values, name);
       const maybePromise = fieldRegistry.current[name].validate(value);
       if (isPromise(maybePromise)) {
-        // Only flip isValidating if the function is async.
+        const epoch = ++validationEpochRef.current;
         dispatch({ type: 'SET_ISVALIDATING', payload: true });
         return maybePromise
           .then((x: any) => x)
           .then((error: string) => {
-            dispatch({
-              type: 'SET_FIELD_ERROR',
-              payload: { field: name, value: error },
-            });
-            dispatch({ type: 'SET_ISVALIDATING', payload: false });
+            if (!!isMounted.current && epoch === validationEpochRef.current) {
+              dispatch({
+                type: 'SET_FIELD_ERROR',
+                payload: { field: name, value: error },
+              });
+              dispatch({ type: 'SET_ISVALIDATING', payload: false });
+            }
           });
       } else {
         dispatch({
@@ -518,15 +522,18 @@ export function useFormik<Values extends FormikValues = FormikValues>({
         return Promise.resolve(maybePromise as string | undefined);
       }
     } else if (props.validationSchema) {
+      const epoch = ++validationEpochRef.current;
       dispatch({ type: 'SET_ISVALIDATING', payload: true });
       return runValidationSchema(state.values, name)
         .then((x: any) => x)
         .then((error: any) => {
-          dispatch({
-            type: 'SET_FIELD_ERROR',
-            payload: { field: name, value: getIn(error, name) },
-          });
-          dispatch({ type: 'SET_ISVALIDATING', payload: false });
+          if (!!isMounted.current && epoch === validationEpochRef.current) {
+            dispatch({
+              type: 'SET_FIELD_ERROR',
+              payload: { field: name, value: getIn(error, name) },
+            });
+            dispatch({ type: 'SET_ISVALIDATING', payload: false });
+          }
         });
     }
 

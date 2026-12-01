@@ -1547,4 +1547,219 @@ describe('<Formik>', () => {
 
     expect(InitialValuesWithNestedObject.content.items[0].cards[0].desc).toEqual('Initial Desc');
   });
+
+  describe('validation race conditions', () => {
+    // Helper: creates a deferred promise that can be resolved externally
+    function deferred<T>() {
+      let resolve!: (value: T) => void;
+      let reject!: (reason?: any) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    it('validateFormWithHighPriority discards stale async validation results', async () => {
+      // Two validations triggered rapidly: V1 slow, V2 fast.
+      // V1 completes after V2 but its result must be discarded.
+      const d1 = deferred<{ name: string }>();
+      const d2 = deferred<{ name: string }>();
+
+      let callCount = 0;
+      const validate = jest.fn((values: Values) => {
+        callCount++;
+        if (callCount === 1) return d1.promise;
+        return d2.promise;
+      });
+
+      const { getProps } = renderFormik({ validate });
+
+      // Trigger V1 (slow)
+      let v1Promise: Promise<any>;
+      act(() => {
+        v1Promise = getProps().setFieldValue('name', 'first');
+      });
+
+      // Trigger V2 (fast) — this happens while V1 is still in-flight
+      let v2Promise: Promise<any>;
+      act(() => {
+        v2Promise = getProps().setFieldValue('name', 'second');
+      });
+
+      // V2 completes first with no error
+      d2.resolve({});
+      await act(async () => {
+        await v2Promise;
+      });
+
+      expect(getProps().errors).toEqual({});
+
+      // V1 completes later with an error — must be discarded
+      d1.resolve({ name: 'stale error' });
+      await act(async () => {
+        await v1Promise;
+      });
+
+      // V1's error must NOT appear
+      expect(getProps().errors).toEqual({});
+      expect(getProps().isValidating).toBe(false);
+    });
+
+    it('validateField discards stale async field-level validation results', async () => {
+      // Two validateField calls for the same field: V1 slow, V2 fast.
+      // V1 completes after V2 but its result must be discarded.
+      const d1 = deferred<string>();
+      const d2 = deferred<string>();
+
+      let callCount = 0;
+      const fieldValidate = jest.fn((value: string) => {
+        callCount++;
+        if (callCount === 1) return d1.promise;
+        return d2.promise;
+      });
+
+      const { getProps } = render(
+        <Formik initialValues={{ name: 'jared' }} onSubmit={noop}>
+          {formikProps => {
+            // Register a field with async validate
+            React.useEffect(() => {
+              formikProps.registerField('name', { validate: fieldValidate });
+              return () => formikProps.unregisterField('name');
+            }, [formikProps]);
+            return null;
+          }}
+        </Formik>
+      );
+
+      // Trigger V1 (slow)
+      let v1Promise: Promise<any>;
+      act(() => {
+        v1Promise = getProps().validateField('name');
+      });
+
+      // Trigger V2 (fast) — while V1 is still in-flight
+      let v2Promise: Promise<any>;
+      act(() => {
+        v2Promise = getProps().validateField('name');
+      });
+
+      // V2 completes first with no error
+      d2.resolve(undefined as any);
+      await act(async () => {
+        await v2Promise;
+      });
+
+      expect(getProps().errors).toEqual({});
+
+      // V1 completes later with an error — must be discarded
+      d1.resolve('stale field error');
+      await act(async () => {
+        await v1Promise;
+      });
+
+      // V1's error must NOT appear
+      expect(getProps().errors).toEqual({});
+    });
+
+    it('submitForm gates correctly: stale validation does not interfere with submission', async () => {
+      // User changes a field (triggers V1), then immediately submits (V2).
+      // V1 completes after V2 but must not overwrite V2's validation.
+      const d1 = deferred<{ name: string }>();
+      const d2 = deferred<{ name: string }>();
+
+      let callCount = 0;
+      const validate = jest.fn((values: Values) => {
+        callCount++;
+        if (callCount === 1) {
+          // V1: verify this is the change-triggered validation with old values
+          return d1.promise;
+        }
+        // V2: the submit-triggered validation
+        return d2.promise;
+      });
+
+      const onSubmit = jest.fn();
+
+      const { getProps, getByTestId } = renderFormik({ validate, onSubmit });
+
+      // Trigger V1: change a field
+      act(() => {
+        getProps().setFieldValue('name', 'changed');
+      });
+
+      // Trigger V2: submit while V1 is in-flight
+      let submitPromise: Promise<any>;
+      act(() => {
+        submitPromise = getProps().submitForm();
+      });
+
+      // V2 completes — valid, no errors
+      d2.resolve({});
+      await act(async () => {
+        await submitPromise;
+      });
+
+      // Submission should have proceeded
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+
+      // V1 completes later with an error — must be discarded
+      d1.resolve({ name: 'stale error from change' });
+      // Wait for any pending state updates
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 10));
+      });
+
+      // V1's error must NOT appear — form should still have no errors
+      expect(getProps().errors).toEqual({});
+    });
+
+    it('clearing a field with pending async validation does not restore old error', async () => {
+      // Field starts with "bad" value → async validation returns error (slow)
+      // User clears field before async completes → new validation returns no error (fast)
+      // Slow validation completes → error must NOT reappear
+      const d1 = deferred<{ name: string }>();
+      const d2 = deferred<{ name: string }>();
+
+      let callCount = 0;
+      const validate = jest.fn((values: Values) => {
+        callCount++;
+        if (callCount === 1) return d1.promise;
+        return d2.promise;
+      });
+
+      const { getProps } = renderFormik({ validate });
+
+      // Trigger V1: set to "bad" (slow validation)
+      let v1Promise: Promise<any>;
+      act(() => {
+        v1Promise = getProps().setFieldValue('name', 'bad');
+      });
+
+      // Trigger V2: clear the field (fast validation, no error)
+      let v2Promise: Promise<any>;
+      act(() => {
+        v2Promise = getProps().setFieldValue('name', '');
+      });
+
+      // V2 completes first with no error
+      d2.resolve({});
+      await act(async () => {
+        await v2Promise;
+      });
+
+      expect(getProps().errors).toEqual({});
+
+      // V1 completes later with error — must be discarded
+      d1.resolve({ name: 'stale error from bad value' });
+      await act(async () => {
+        await v1Promise;
+      });
+
+      // V1's error must NOT reappear
+      expect(getProps().errors).toEqual({});
+      expect(getProps().isValidating).toBe(false);
+    });
+  });
+
 });
