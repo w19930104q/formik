@@ -740,68 +740,69 @@ export function useFormik<Values extends FormikValues = FormikValues>({
   }, []);
 
   const submitForm = useEventCallback(() => {
+    if (state.isSubmitting) {
+      return;
+    }
+
+    const capturedOnSubmit = onSubmit;
+    const capturedValues = state.values;
+    const capturedInitialValues = initialValues.current;
+
     dispatch({ type: 'SUBMIT_ATTEMPT' });
-    return validateFormWithHighPriority().then(
-      (combinedErrors: FormikErrors<Values>) => {
-        // In case an error was thrown and passed to the resolved Promise,
-        // `combinedErrors` can be an instance of an Error. We need to check
-        // that and abort the submit.
-        // If we don't do that, calling `Object.keys(new Error())` yields an
-        // empty array, which causes the validation to pass and the form
-        // to be submitted.
 
-        const isInstanceOfError = combinedErrors instanceof Error;
-        const isActuallyValid =
-          !isInstanceOfError && Object.keys(combinedErrors).length === 0;
-        if (isActuallyValid) {
-          // Proceed with submit...
-          //
-          // To respect sync submit fns, we can't simply wrap executeSubmit in a promise and
-          // _always_ dispatch SUBMIT_SUCCESS because isSubmitting would then always be false.
-          // This would be fine in simple cases, but make it impossible to disable submit
-          // buttons where people use callbacks or promises as side effects (which is basically
-          // all of v1 Formik code). Instead, recall that we are inside of a promise chain already,
-          //  so we can try/catch executeSubmit(), if it returns undefined, then just bail.
-          // If there are errors, throw em. Otherwise, wrap executeSubmit in a promise and handle
-          // cleanup of isSubmitting on behalf of the consumer.
-          let promiseOrUndefined;
-          try {
-            promiseOrUndefined = executeSubmit();
-            // Bail if it's sync, consumer is responsible for cleaning up
-            // via setSubmitting(false)
-            if (promiseOrUndefined === undefined) {
-              return;
-            }
-          } catch (error) {
-            throw error;
-          }
+    if (initialValues.current === capturedInitialValues) {
+      dispatch({ type: 'SET_ISVALIDATING', payload: true });
+    }
 
-          return Promise.resolve(promiseOrUndefined)
-            .then(result => {
-              if (!!isMounted.current) {
-                dispatch({ type: 'SUBMIT_SUCCESS' });
-              }
-              return result;
-            })
-            .catch(_errors => {
-              if (!!isMounted.current) {
-                dispatch({ type: 'SUBMIT_FAILURE' });
-                // This is a legit error rejected by the onSubmit fn
-                // so we don't want to break the promise chain
-                throw _errors;
-              }
-            });
-        } else if (!!isMounted.current) {
-          // ^^^ Make sure Formik is still mounted before updating state
-          dispatch({ type: 'SUBMIT_FAILURE' });
-          // throw combinedErrors;
-          if (isInstanceOfError) {
-            throw combinedErrors;
-          }
-        }
-        return;
+    return runAllValidations(capturedValues).then(combinedErrors => {
+      const stillSameForm =
+        !!isMounted.current &&
+        initialValues.current === capturedInitialValues;
+
+      if (stillSameForm) {
+        dispatch({ type: 'SET_ISVALIDATING', payload: false });
+        dispatch({ type: 'SET_ERRORS', payload: combinedErrors });
       }
-    );
+
+      const isInstanceOfError = combinedErrors instanceof Error;
+      const isActuallyValid =
+        !isInstanceOfError && Object.keys(combinedErrors).length === 0;
+
+      if (isActuallyValid) {
+        let promiseOrUndefined;
+        try {
+          promiseOrUndefined = capturedOnSubmit(
+            capturedValues,
+            imperativeMethods
+          );
+          if (promiseOrUndefined === undefined) {
+            return;
+          }
+        } catch (error) {
+          throw error;
+        }
+
+        return Promise.resolve(promiseOrUndefined)
+          .then(result => {
+            if (stillSameForm) {
+              dispatch({ type: 'SUBMIT_SUCCESS' });
+            }
+            return result;
+          })
+          .catch(_errors => {
+            if (stillSameForm) {
+              dispatch({ type: 'SUBMIT_FAILURE' });
+              throw _errors;
+            }
+          });
+      } else if (stillSameForm) {
+        dispatch({ type: 'SUBMIT_FAILURE' });
+        if (isInstanceOfError) {
+          throw combinedErrors;
+        }
+      }
+      return;
+    });
   });
 
   const handleSubmit = useEventCallback(
