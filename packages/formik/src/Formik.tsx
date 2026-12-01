@@ -173,6 +173,7 @@ export function useFormik<Values extends FormikValues = FormikValues>({
   }, []);
 
   const [, setIteration] = React.useState(0);
+  const validationVersion = React.useRef(0);
   const stateRef = React.useRef<FormikState<Values>>({
     values: cloneDeep(props.initialValues),
     errors: cloneDeep(props.initialErrors) || emptyErrors,
@@ -333,9 +334,10 @@ export function useFormik<Values extends FormikValues = FormikValues>({
   // Run all validations methods and update state accordingly
   const validateFormWithHighPriority = useEventCallback(
     (values: Values = state.values) => {
+      const version = ++validationVersion.current;
       dispatch({ type: 'SET_ISVALIDATING', payload: true });
       return runAllValidations(values).then(combinedErrors => {
-        if (!!isMounted.current) {
+        if (!!isMounted.current && validationVersion.current === version) {
           dispatch({ type: 'SET_ISVALIDATING', payload: false });
           dispatch({ type: 'SET_ERRORS', payload: combinedErrors });
         }

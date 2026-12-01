@@ -224,8 +224,16 @@ class FieldArrayInner<Values = {}> extends React.Component<
         ...copyArrayLike(arrayLike),
         cloneDeep(value),
       ],
-      false,
-      false
+      (array: any[]) => {
+        const copy = array ? copyArrayLike(array) : [];
+        copy.push(undefined);
+        return copy;
+      },
+      (array: any[]) => {
+        const copy = array ? copyArrayLike(array) : [];
+        copy.push(undefined);
+        return copy;
+      }
     );
 
   handlePush = (value: any) => () => this.push(value);
@@ -290,12 +298,14 @@ class FieldArrayInner<Values = {}> extends React.Component<
   remove<T>(index: number): T {
     // We need to make sure we also remove relevant pieces of `touched` and `errors`
     let result: any;
+    let resultSet = false;
     this.updateArrayField(
       // so this gets call 3 times
       (array?: any[]) => {
         const copy = array ? copyArrayLike(array) : [];
-        if (!result) {
+        if (!resultSet) {
           result = copy[index];
+          resultSet = true;
         }
         if (isFunction(copy.splice)) {
           copy.splice(index, 1);
@@ -319,12 +329,14 @@ class FieldArrayInner<Values = {}> extends React.Component<
   pop<T>(): T {
     // Remove relevant pieces of `touched` and `errors` too!
     let result: any;
+    let resultSet = false;
     this.updateArrayField(
       // so this gets call 3 times
       (array: any[]) => {
         const tmp = array.slice();
-        if (!result) {
+        if (!resultSet) {
           result = tmp && tmp.pop && tmp.pop();
+          resultSet = true;
         }
         return tmp;
       },
