@@ -31,6 +31,35 @@ import {
   setNestedObjectValues,
 } from './utils';
 
+// --- Draft store (in-memory, cleared on page reload) ---
+
+interface DraftEntry<Values> {
+  key: string;
+  state: FormikState<Values>;
+}
+
+const draftStore = new Map<string, DraftEntry<any>>();
+
+function saveDraft<Values>(key: string, state: FormikState<Values>): void {
+  draftStore.set(key, { key, state });
+}
+
+function loadDraft<Values>(key: string): FormikState<Values> | undefined {
+  const entry = draftStore.get(key);
+  if (entry && entry.key === key) {
+    return entry.state;
+  }
+  return undefined;
+}
+
+function clearOtherDrafts(keepKey: string): void {
+  draftStore.forEach((_, key) => {
+    if (key !== keepKey) {
+      draftStore.delete(key);
+    }
+  });
+}
+
 type FormikMessage<Values> =
   | { type: 'SUBMIT_ATTEMPT' }
   | { type: 'SUBMIT_FAILURE' }
@@ -172,16 +201,42 @@ export function useFormik<Values extends FormikValues = FormikValues>({
     };
   }, []);
 
+  const draftKey = props.draftKey;
+
   const [, setIteration] = React.useState(0);
+  const savedDraft =
+    draftKey != null ? loadDraft<Values>(draftKey) : undefined;
   const stateRef = React.useRef<FormikState<Values>>({
-    values: cloneDeep(props.initialValues),
-    errors: cloneDeep(props.initialErrors) || emptyErrors,
-    touched: cloneDeep(props.initialTouched) || emptyTouched,
-    status: cloneDeep(props.initialStatus),
+    values: savedDraft
+      ? cloneDeep(savedDraft.values)
+      : cloneDeep(props.initialValues),
+    errors: savedDraft
+      ? cloneDeep(savedDraft.errors)
+      : cloneDeep(props.initialErrors) || emptyErrors,
+    touched: savedDraft
+      ? cloneDeep(savedDraft.touched)
+      : cloneDeep(props.initialTouched) || emptyTouched,
+    status: savedDraft
+      ? cloneDeep(savedDraft.status)
+      : cloneDeep(props.initialStatus),
     isSubmitting: false,
     isValidating: false,
-    submitCount: 0,
+    submitCount: savedDraft ? savedDraft.submitCount : 0,
   });
+
+  React.useEffect(() => {
+    return () => {
+      if (draftKey != null) {
+        saveDraft<Values>(draftKey, stateRef.current);
+      }
+    };
+  }, [draftKey, stateRef]);
+
+  React.useEffect(() => {
+    if (draftKey != null) {
+      clearOtherDrafts(draftKey);
+    }
+  }, [draftKey]);
 
   const state = stateRef.current;
 
@@ -418,7 +473,12 @@ export function useFormik<Values extends FormikValues = FormikValues>({
         dispatchFn();
       }
     },
-    [props.initialErrors, props.initialStatus, props.initialTouched, props.onReset]
+    [
+      props.initialErrors,
+      props.initialStatus,
+      props.initialTouched,
+      props.onReset,
+    ]
   );
 
   React.useEffect(() => {

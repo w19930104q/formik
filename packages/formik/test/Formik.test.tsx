@@ -1547,4 +1547,189 @@ describe('<Formik>', () => {
 
     expect(InitialValuesWithNestedObject.content.items[0].cards[0].desc).toEqual('Initial Desc');
   });
+
+  describe('draft persistence', () => {
+    const DraftForm = ({
+      draftKey,
+      onSubmit,
+    }: {
+      draftKey: string;
+      onSubmit?: jest.Mock;
+    }) => (
+      <Formik
+        draftKey={draftKey}
+        initialValues={{ name: '' }}
+        onSubmit={onSubmit || (noop as any)}
+      >
+        {({ values, handleChange, handleSubmit, handleReset }: FormikProps<{ name: string }>) => (
+          <form onSubmit={handleSubmit} onReset={handleReset}>
+            <input
+              name="name"
+              value={values.name}
+              onChange={handleChange}
+              data-testid="name-input"
+            />
+            <button type="submit" data-testid="submit-btn">Submit</button>
+            <button type="reset" data-testid="reset-btn">Reset</button>
+          </form>
+        )}
+      </Formik>
+    );
+
+    it('should restore draft on remount with same draftKey', () => {
+      const { unmount, getByTestId } = render(
+        <DraftForm draftKey="obj-A" />
+      );
+
+      const input = getByTestId('name-input') as HTMLInputElement;
+      fireEvent.change(input, { target: { name: 'name', value: 'draft-content' } });
+      expect(input.value).toBe('draft-content');
+
+      unmount();
+
+      const { getByTestId: get2 } = render(<DraftForm draftKey="obj-A" />);
+      const input2 = get2('name-input') as HTMLInputElement;
+      expect(input2.value).toBe('draft-content');
+    });
+
+    it('should NOT restore draft when draftKey differs (ownership check)', () => {
+      const { unmount, getByTestId } = render(
+        <DraftForm draftKey="obj-A" />
+      );
+
+      const input = getByTestId('name-input') as HTMLInputElement;
+      fireEvent.change(input, { target: { name: 'name', value: 'draft-A' } });
+      expect(input.value).toBe('draft-A');
+
+      unmount();
+
+      const { getByTestId: get2 } = render(<DraftForm draftKey="obj-B" />);
+      const input2 = get2('name-input') as HTMLInputElement;
+      expect(input2.value).toBe('');
+    });
+
+    it('should clear old drafts when switching to a different object', () => {
+      const { unmount, getByTestId } = render(
+        <DraftForm draftKey="obj-A" />
+      );
+
+      const input = getByTestId('name-input') as HTMLInputElement;
+      fireEvent.change(input, { target: { name: 'name', value: 'draft-A' } });
+      unmount();
+
+      render(<DraftForm draftKey="obj-B" />).unmount();
+
+      const { getByTestId: get3 } = render(<DraftForm draftKey="obj-A" />);
+      const input3 = get3('name-input') as HTMLInputElement;
+      expect(input3.value).toBe('');
+    });
+
+    it('should not interfere when draftKey is not provided', () => {
+      const { unmount, getByTestId } = render(
+        <Formik initialValues={{ name: '' }} onSubmit={noop as any}>
+          {({ values, handleChange }: FormikProps<{ name: string }>) => (
+            <input
+              name="name"
+              value={values.name}
+              onChange={handleChange}
+              data-testid="name-input"
+            />
+          )}
+        </Formik>
+      );
+
+      const input = getByTestId('name-input') as HTMLInputElement;
+      fireEvent.change(input, { target: { name: 'name', value: 'no-key' } });
+      expect(input.value).toBe('no-key');
+
+      unmount();
+
+      const { getByTestId: get2 } = render(
+        <Formik initialValues={{ name: '' }} onSubmit={noop as any}>
+          {({ values, handleChange }: FormikProps<{ name: string }>) => (
+            <input
+              name="name"
+              value={values.name}
+              onChange={handleChange}
+              data-testid="name-input"
+            />
+          )}
+        </Formik>
+      );
+
+      const input2 = get2('name-input') as HTMLInputElement;
+      expect(input2.value).toBe('');
+    });
+
+    it('should save and restore touched/errors alongside values', async () => {
+      const { unmount, getByTestId } = render(
+        <Formik
+          draftKey="obj-A"
+          initialValues={{ name: '' }}
+          onSubmit={noop as any}
+          validate={(values: { name: string }) => {
+            const errors: { name?: string } = {};
+            if (!values.name) errors.name = 'Required';
+            return errors;
+          }}
+        >
+          {({ values, errors, touched, handleChange, handleBlur }: FormikProps<{ name: string }>) => (
+            <div>
+              <input
+                name="name"
+                value={values.name}
+                onChange={handleChange}
+                onBlur={handleBlur}
+                data-testid="name-input"
+              />
+              {touched.name && errors.name && (
+                <span data-testid="name-error">{errors.name}</span>
+              )}
+            </div>
+          )}
+        </Formik>
+      );
+
+      const input = getByTestId('name-input') as HTMLInputElement;
+      fireEvent.blur(input);
+      await waitFor(() => {
+        expect(getByTestId('name-error')).toBeDefined();
+      });
+
+      unmount();
+
+      const { getByTestId: get2 } = render(
+        <Formik
+          draftKey="obj-A"
+          initialValues={{ name: '' }}
+          onSubmit={noop as any}
+          validate={(values: { name: string }) => {
+            const errors: { name?: string } = {};
+            if (!values.name) errors.name = 'Required';
+            return errors;
+          }}
+        >
+          {({ values, errors, touched, handleChange, handleBlur }: FormikProps<{ name: string }>) => (
+            <div>
+              <input
+                name="name"
+                value={values.name}
+                onChange={handleChange}
+                onBlur={handleBlur}
+                data-testid="name-input"
+              />
+              {touched.name && errors.name && (
+                <span data-testid="name-error">{errors.name}</span>
+              )}
+            </div>
+          )}
+        </Formik>
+      );
+
+      const input2 = get2('name-input') as HTMLInputElement;
+      expect(input2.value).toBe('');
+      expect(get2('name-error')).toBeDefined();
+    });
+  });
+
 });

@@ -171,6 +171,15 @@ export interface FormikSharedConfig<Props = {}> {
   isInitialValid?: boolean | ((props: Props) => boolean);
   /** Should Formik reset the form when new initialValues change */
   enableReinitialize?: boolean;
+  /**
+   * A unique key identifying the object being edited.
+   * When provided, Formik persists unsaved form state (draft) keyed by this value
+   * across mount/unmount cycles. On mount, if a saved draft exists for this key
+   * (ownership verified), it is restored. When switching to a different draftKey,
+   * the old draft is cleared to prevent cross-object leakage.
+   * Drafts are stored in memory only — they do not survive page reloads.
+   */
+  draftKey?: string;
 }
 
 /**
